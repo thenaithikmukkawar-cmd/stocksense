@@ -1,10 +1,20 @@
 import { useParams, useNavigate } from 'react-router-dom'
 import Layout from '../components/Layout'
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts'
+import { useLiveQuotes, formatINR, formatPercent } from '../hooks/useLiveQuotes'
+import { fetchHistory, type HistoryPoint } from '../lib/market'
 
 const RANGES = ['1W','1M','3M','1Y']
 
+// Display names for the known tickers (yfinance's longName is also used as a fallback).
+const NAMES: Record<string, string> = {
+  RELIANCE:'Reliance Ind.', TCS:'TCS', ZOMATO:'Zomato', INFY:'Infosys', WIPRO:'Wipro',
+  HDFC:'HDFC Bank', NIFTY50:'Nifty 50', TATA:'Tata Motors', BAJAJ:'Bajaj Finance',
+  SWIGGY:'Swiggy', ONGC:'ONGC', PAYTM:'Paytm',
+}
+
+// Placeholder series while real history loads (or if the bridge is offline).
 function genData(seed: number, points: number) {
   const d = []
   let v = 200 + seed * 5
@@ -15,38 +25,32 @@ function genData(seed: number, points: number) {
   return d
 }
 
-const STOCKS: Record<string, { name: string; price: string; chg: string; up: boolean; sector: string;
-  metrics: { label: string; value: string; verdict: string; note: string; color: string }[] }> = {
-  ZOMATO: {
-    name:'Zomato', price:'₹245.30', chg:'+5.3%', up:true, sector:'Food Delivery · NSE',
-    metrics:[
-      { label:'P/E Ratio',    value:'48.2',  verdict:'⚠️', note:'A bit high — means people are paying a lot for hope', color:'#FFB800' },
-      { label:'Revenue Growth',value:'+22%', verdict:'✅', note:'Growing fast — good sign', color:'#00FF87' },
-      { label:'Debt/Equity',  value:'0.1',   verdict:'✅', note:'Almost no debt — healthy', color:'#00FF87' },
-      { label:'EPS',          value:'₹2.4',  verdict:'⚠️', note:'Low profit per share yet', color:'#FFB800' },
-    ],
-  },
-  RELIANCE: {
-    name:'Reliance Ind.', price:'₹2,847', chg:'+2.1%', up:true, sector:'Conglomerate · NSE',
-    metrics:[
-      { label:'P/E Ratio',    value:'24.1',  verdict:'✅', note:'Reasonable for a conglomerate this size', color:'#00FF87' },
-      { label:'Revenue Growth',value:'+8%',  verdict:'✅', note:'Steady growth across divisions', color:'#00FF87' },
-      { label:'Debt/Equity',  value:'0.4',   verdict:'✅', note:'Manageable debt levels', color:'#00FF87' },
-      { label:'EPS',          value:'₹118',  verdict:'✅', note:'Strong earnings per share', color:'#00FF87' },
-    ],
-  },
-  TCS: {
-    name:'TCS', price:'₹3,612', chg:'-0.8%', up:false, sector:'IT Services · NSE',
-    metrics:[
-      { label:'P/E Ratio',    value:'29.4',  verdict:'✅', note:'Fair for a premium IT company', color:'#00FF87' },
-      { label:'Revenue Growth',value:'+4%',  verdict:'⚠️', note:'Slower growth — mature company', color:'#FFB800' },
-      { label:'Debt/Equity',  value:'0.02',  verdict:'✅', note:'Almost zero debt — excellent', color:'#00FF87' },
-      { label:'EPS',          value:'₹124',  verdict:'✅', note:'Very strong profitability', color:'#00FF87' },
-    ],
-  },
+// Beginner-friendly verdict + note for each fundamental, derived from the live value.
+function judgePE(pe?: number) {
+  if (pe == null) return { verdict:'—', note:'No P/E available for this stock.', color:'#8892A4' }
+  if (pe < 15) return { verdict:'✅', note:'Low — you’re not overpaying for earnings.', color:'#00FF87' }
+  if (pe <= 30) return { verdict:'✅', note:'Reasonable for a company this size.', color:'#00FF87' }
+  return { verdict:'⚠️', note:'High — the market is pricing in a lot of growth/hope.', color:'#FFB800' }
 }
-
-const FALLBACK = STOCKS['ZOMATO']
+function judgeGrowth(g?: number) {
+  if (g == null) return { verdict:'—', note:'No revenue-growth data available.', color:'#8892A4' }
+  if (g >= 0.10) return { verdict:'✅', note:'Growing fast — a good sign.', color:'#00FF87' }
+  if (g >= 0) return { verdict:'⚠️', note:'Slow growth — a more mature company.', color:'#FFB800' }
+  return { verdict:'⚠️', note:'Revenue is shrinking — be cautious.', color:'#FF4D4D' }
+}
+function judgeDE(de?: number) {
+  if (de == null) return { verdict:'—', note:'No debt/equity data available.', color:'#8892A4' }
+  // yfinance reports D/E as a percentage (e.g. 36.6 = 0.37x).
+  const ratio = de > 5 ? de / 100 : de
+  if (ratio <= 0.5) return { verdict:'✅', note:'Low debt — a healthy balance sheet.', color:'#00FF87' }
+  if (ratio <= 1.5) return { verdict:'⚠️', note:'Moderate debt — manageable but watch it.', color:'#FFB800' }
+  return { verdict:'⚠️', note:'High debt relative to equity — riskier.', color:'#FF4D4D' }
+}
+function judgeEPS(eps?: number) {
+  if (eps == null) return { verdict:'—', note:'No EPS data available.', color:'#8892A4' }
+  if (eps > 0) return { verdict:'✅', note:'Positive earnings per share — profitable.', color:'#00FF87' }
+  return { verdict:'⚠️', note:'Negative EPS — not profitable yet.', color:'#FF4D4D' }
+}
 
 const CustomTooltip = ({ active, payload }: { active?: boolean; payload?: { value: number }[] }) => {
   if (active && payload?.length) {
@@ -62,13 +66,47 @@ const CustomTooltip = ({ active, payload }: { active?: boolean; payload?: { valu
 export default function ChartViewPage() {
   const { ticker = 'ZOMATO' } = useParams()
   const navigate = useNavigate()
-  const stock = STOCKS[ticker] ?? FALLBACK
   const [range, setRange] = useState('1M')
   const [expanded, setExpanded] = useState<string|null>(null)
+  const [history, setHistory] = useState<HistoryPoint[] | null>(null)
+  const [loadingHistory, setLoadingHistory] = useState(true)
+
+  const { quotes, isLive } = useLiveQuotes([ticker])
+  const quote = quotes[ticker]
+
+  // Load real history whenever the ticker or range changes.
+  useEffect(() => {
+    let cancelled = false
+    setLoadingHistory(true)
+    fetchHistory(ticker, range).then(points => {
+      if (!cancelled) { setHistory(points); setLoadingHistory(false) }
+    })
+    return () => { cancelled = true }
+  }, [ticker, range])
+
   const pts = range==='1W'?7:range==='1M'?30:range==='3M'?90:365
-  const data = genData(ticker.charCodeAt(0), pts)
+  const data = history ?? genData(ticker.charCodeAt(0), pts)
   const min = Math.min(...data.map(d=>d.v))
   const max = Math.max(...data.map(d=>d.v))
+
+  const name = quote?.name || NAMES[ticker] || ticker
+  const sector = quote?.industry ? `${quote.industry} · NSE` : 'NSE'
+  const up = quote ? quote.changePercent >= 0 : true
+  const priceStr = quote ? formatINR(quote.price) : '—'
+  const chgStr = quote ? formatPercent(quote.changePercent) : ''
+
+  const pe = judgePE(quote?.peRatio)
+  const growth = judgeGrowth(quote?.revenueGrowth)
+  const de = judgeDE(quote?.debtToEquity)
+  const eps = judgeEPS(quote?.eps)
+  const deRatio = quote?.debtToEquity != null ? (quote.debtToEquity > 5 ? quote.debtToEquity / 100 : quote.debtToEquity) : null
+
+  const metrics = [
+    { label:'P/E Ratio',       value: quote?.peRatio != null ? quote.peRatio.toFixed(1) : '—', ...pe },
+    { label:'Revenue Growth',  value: quote?.revenueGrowth != null ? `${quote.revenueGrowth >= 0 ? '+' : ''}${Math.round(quote.revenueGrowth*100)}%` : '—', ...growth },
+    { label:'Debt/Equity',     value: deRatio != null ? deRatio.toFixed(2) : '—', ...de },
+    { label:'EPS',             value: quote?.eps != null ? `₹${quote.eps.toFixed(0)}` : '—', ...eps },
+  ]
 
   return (
     <Layout>
@@ -80,12 +118,19 @@ export default function ChartViewPage() {
         {/* Header */}
         <div className="flex items-start justify-between mb-6 fade-in">
           <div>
-            <h1 className="text-white font-bold text-3xl" style={{ fontFamily:"'Space Grotesk',sans-serif", letterSpacing:'-0.04em' }}>{stock.name}</h1>
-            <p className="text-white/40 text-sm mt-1">{stock.sector}</p>
+            <h1 className="text-white font-bold text-3xl flex items-center gap-3" style={{ fontFamily:"'Space Grotesk',sans-serif", letterSpacing:'-0.04em' }}>
+              {name}
+              {isLive && quote && (
+                <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#00FF87]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#00FF87] animate-pulse"/> Live
+                </span>
+              )}
+            </h1>
+            <p className="text-white/40 text-sm mt-1">{sector}</p>
           </div>
           <div className="text-right">
-            <p className="text-white font-bold text-2xl font-mono-data">{stock.price}</p>
-            <p className="font-bold text-sm font-mono-data mt-0.5" style={{ color: stock.up ? '#00FF87' : '#FF4D4D' }}>{stock.chg}</p>
+            <p className="text-white font-bold text-2xl font-mono-data">{priceStr}</p>
+            <p className="font-bold text-sm font-mono-data mt-0.5" style={{ color: up ? '#00FF87' : '#FF4D4D' }}>{chgStr}</p>
           </div>
         </div>
 
@@ -103,6 +148,7 @@ export default function ChartViewPage() {
                 {r}
               </button>
             ))}
+            {loadingHistory && <span className="text-white/30 text-xs self-center ml-2">loading…</span>}
           </div>
           <ResponsiveContainer width="100%" height={240}>
             <LineChart data={data} margin={{ top:4, right:4, bottom:4, left:4 }}>
@@ -125,7 +171,7 @@ export default function ChartViewPage() {
         <div className="fade-in" style={{ animationDelay:'0.2s' }}>
           <h2 className="text-white font-bold text-lg mb-4" style={{ fontFamily:"'Space Grotesk',sans-serif" }}>📌 What to look at</h2>
           <div className="flex flex-col gap-3">
-            {stock.metrics.map(m => (
+            {metrics.map(m => (
               <div key={m.label}
                 className="glass-card p-4 cursor-pointer transition-all hover:border-white/15"
                 onClick={() => setExpanded(expanded===m.label ? null : m.label)}>

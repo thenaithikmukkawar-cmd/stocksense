@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Menu, X, TrendingUp, TrendingDown } from 'lucide-react'
+import { useLiveQuotes, formatPercent } from '../hooks/useLiveQuotes'
 
 const BG_IMAGE_1 =
   'https://images.higgs.ai/?default=1&output=webp&url=https%3A%2F%2Fd8j0ntlcm91z4.cloudfront.net%2Fuser_38xzZboKViGWJOttwIXH07lWA1P%2Fhf_20260609_195923_b0ba8ace-1d1d-4f2c-9a28-1ab84b330680.png&w=1280&q=85'
@@ -61,6 +62,7 @@ function RevealLayer({ image, cursorX, cursorY }: { image: string; cursorX: numb
 }
 
 /* ─── Data ─────────────────────────────────────────────────────── */
+// Fallback shown until live quotes arrive (or if the bridge is offline).
 const tickers = [
   { sym: 'RELIANCE', val: '+2.1%', up: true },
   { sym: 'TCS',      val: '−0.8%', up: false },
@@ -79,6 +81,13 @@ export default function HeroSection() {
   const rafRef    = useRef<number>(0)
   const [cursor, setCursor] = useState({ x: -999, y: -999 })
   const [mobileOpen, setMobileOpen] = useState(false)
+
+  // Live ticker strip — falls back to the static values until quotes arrive.
+  const { quotes } = useLiveQuotes(tickers.map(t => t.sym))
+  const liveTickers = tickers.map(t => {
+    const q = quotes[t.sym]
+    return q ? { sym: t.sym, val: formatPercent(q.changePercent), up: q.changePercent >= 0 } : t
+  })
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => { mouseRef.current = { x: e.clientX, y: e.clientY } }
@@ -237,7 +246,7 @@ export default function HeroSection() {
           style={{ top: '55%', animationDelay: '0.6s' }}>
           <div className="flex items-center gap-3 sm:gap-5 rounded-full px-5 sm:px-7 py-2.5 overflow-x-auto no-scrollbar"
             style={{ background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.12)', backdropFilter: 'blur(12px)', flexWrap: 'nowrap', maxWidth: '90vw' }}>
-            {tickers.map(t => (
+            {liveTickers.map(t => (
               <span key={t.sym} className="flex items-center gap-1.5 shrink-0">
                 {t.up ? <TrendingUp size={10} color="#00FF87" /> : <TrendingDown size={10} color="#FF4D4D" />}
                 <span style={{ color: 'rgba(255,255,255,0.45)', fontSize: '11px', fontWeight: 500, whiteSpace: 'nowrap' }}>{t.sym}</span>

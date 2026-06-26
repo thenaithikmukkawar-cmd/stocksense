@@ -3,6 +3,7 @@ import Layout from '../components/Layout'
 import { TrendingUp, TrendingDown, Flame, Zap, Trophy, BookOpen, BarChart2 } from 'lucide-react'
 import { useProgress } from '../store/progress'
 import { GLOBAL_OTHERS, withRanks } from './LeaderboardPage'
+import { useLiveQuotes, formatINR, formatPercent } from '../hooks/useLiveQuotes'
 
 const TICKERS = [
   { sym:'RELIANCE', price:'₹2,847', chg:'+2.1%', up:true },
@@ -19,6 +20,13 @@ const QUIZ_Q = { q:'What does P/E ratio measure?', options:['Price to Earnings',
 
 export default function DashboardPage() {
   const { streak, xp, levelInfo } = useProgress()
+  const { quotes, isLive } = useLiveQuotes(TICKERS.map(t => t.sym))
+  const liveTickers = TICKERS.map(t => {
+    const q = quotes[t.sym]
+    return q
+      ? { sym: t.sym, price: formatINR(q.price), chg: formatPercent(q.changePercent), up: q.changePercent >= 0 }
+      : t
+  })
   const ranked = withRanks(GLOBAL_OTHERS, { name: 'You', xp, streak, level: levelInfo.title })
   const youRow = ranked.find(u => u.isYou)!
   const leaderboardPeek = ranked[0].isYou || ranked[1].isYou || ranked[2].isYou
@@ -104,9 +112,14 @@ export default function DashboardPage() {
           <div className="lg:col-span-2 glass-card p-5 fade-in" style={{ animationDelay:'0.25s' }}>
             <h3 className="text-white font-bold mb-4 flex items-center gap-2" style={{ fontFamily:"'Space Grotesk',sans-serif" }}>
               📊 Trending Stocks Today
+              {isLive && (
+                <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#00FF87]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#00FF87] animate-pulse"/> Live
+                </span>
+              )}
             </h3>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {TICKERS.map(t => (
+              {liveTickers.map(t => (
                 <Link key={t.sym} to={`/charts/${t.sym}`}
                   className="p-3 rounded-xl transition-all hover:scale-[1.03]"
                   style={{ background:'rgba(255,255,255,0.04)', border:'1px solid rgba(255,255,255,0.07)' }}>

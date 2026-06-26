@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import Layout from '../components/Layout'
 import { TrendingUp, TrendingDown, Search } from 'lucide-react'
+import { useLiveQuotes, formatINR, formatPercent } from '../hooks/useLiveQuotes'
 
 const COMPANIES = [
   { sym:'TATA',     name:'Tata Motors',      sector:'Automobiles',   chg:'+3.1%', up:true,  price:'₹892' },
@@ -20,7 +21,14 @@ const COMPANIES = [
 
 export default function ChartsPage() {
   const [q, setQ] = useState('')
-  const filtered = COMPANIES.filter(c =>
+  const { quotes, isLive } = useLiveQuotes(COMPANIES.map(c => c.sym))
+  const liveCompanies = COMPANIES.map(c => {
+    const quote = quotes[c.sym]
+    return quote
+      ? { ...c, price: formatINR(quote.price), chg: formatPercent(quote.changePercent), up: quote.changePercent >= 0 }
+      : c
+  })
+  const filtered = liveCompanies.filter(c =>
     c.sym.toLowerCase().includes(q.toLowerCase()) ||
     c.name.toLowerCase().includes(q.toLowerCase())
   )
@@ -32,7 +40,14 @@ export default function ChartsPage() {
           <h1 className="text-white font-bold text-3xl mb-2" style={{ fontFamily:"'Space Grotesk',sans-serif", letterSpacing:'-0.04em' }}>
             📊 Chart Explorer
           </h1>
-          <p className="text-white/50 text-sm">Pick a company and read the signals.</p>
+          <p className="text-white/50 text-sm flex items-center gap-2">
+            Pick a company and read the signals.
+            {isLive && (
+              <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#00FF87]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#00FF87] animate-pulse"/> Live
+              </span>
+            )}
+          </p>
         </div>
 
         {/* Search */}
